@@ -922,7 +922,7 @@ class Component extends DCLogic {
     v.scanCountText = s.scanCount ? '이번에 ' + s.scanCount + '권 기록' : '';
     v.videoRef = this.videoRef;
     v.scanStatus = s.scanMsg || '카메라를 켜는 중이에요…';
-    v.scanTap = () => this.props.api.camTap();
+    v.scanTap = (e) => this.props.api.camTap(e);
     v.closeScan = () => {
       const st = this.state;
       this.setState({ sheet: null, res: null, toast: st.scanCount ? { info: true, text: '바코드로 ' + st.scanCount + '권 기록했어요 · 기록 탭에 쪽수가 들어갔어요' } : null });
@@ -1400,7 +1400,7 @@ const Scanner = {
     if (kind) this.flashT = setTimeout(() => { if (this.box) this.box.style.borderColor = '#7DD3C0'; }, kind === 'ok' ? 900 : 500);
   },
   async open(deviceId) {
-    const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    const size = { width: { ideal: 2560 }, height: { ideal: 1440 } };
     const v = deviceId ? Object.assign({ deviceId: { exact: deviceId } }, size) : Object.assign({ facingMode: { ideal: 'environment' } }, size);
     return navigator.mediaDevices.getUserMedia({ audio: false, video: v });
   },
@@ -1409,6 +1409,7 @@ const Scanner = {
     const t = this.track; if (!t) return;
     this.caps = (t.getCapabilities && t.getCapabilities()) || {};
     if ((this.caps.focusMode || []).includes('continuous')) { try { await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { /* 안 되는 폰도 있음 */ } }
+    if (!(this.caps.zoom && this.caps.zoom.max > 1.05) && !this.zoomSaved) this.zoom = Math.min(this.zoom, 1.8);
     await this.setZoom(this.zoom, true);
   },
   // 확대: 카메라 자체 확대가 되면 그걸로, 모자라는 만큼은 화면 확대(+ 인식할 때도 가운데를 크게 잘라 봄)
@@ -1428,7 +1429,16 @@ const Scanner = {
     this.hwz = hz;
     this.dz = Math.max(1, z / hz);
     if (this.el) { this.el.style.transform = this.dz > 1.02 ? 'scale(' + this.dz.toFixed(2) + ')' : ''; this.el.style.transformOrigin = '50% 50%'; }
-    if (this.zlabel) this.zlabel.textContent = z.toFixed(1) + '배 확대 · 두 손가락으로 조절';
+    this.label();
+  },
+  // 화면 위 작은 글씨: 확대 배율 · 화질 · 초점 방식 (문제가 생기면 이 줄을 캡처해서 보내 주면 원인을 알 수 있음)
+  label() {
+    if (!this.zlabel) return;
+    const st = (this.track && this.track.getSettings && this.track.getSettings()) || {};
+    const fm = this.caps.focusMode || [];
+    const af = this.fixedAt ? '초점 고정 ' + Math.round(this.fixedAt * 100) + 'cm' : fm.includes('continuous') ? '자동초점' : fm.length ? '초점 ' + fm.join('/') : '초점 조절 불가';
+    const res = st.width && st.height ? Math.max(st.width, st.height) + '×' + Math.min(st.width, st.height) : '';
+    this.zlabel.textContent = [this.zoom.toFixed(1) + '배' + (this.hwz > 1.01 ? '' : ' (화면 확대)'), res, af, this.focusing ? '초점 맞추는 중…' : '두 손가락 확대 · 톡 = 초점'].filter(Boolean).join(' · ');
   },
   async listCams() {
     try {
@@ -1473,7 +1483,8 @@ const Scanner = {
     this.box = this.area ? this.area.querySelector('[data-scanbox]') : null;
     this.zlabel = this.area ? this.area.querySelector('[data-zoom]') : null;
     try { localStorage.removeItem('jamsu.cam.v1'); } catch (e) { /* 예전에 고른 카메라 기억은 이제 안 씀 */ }
-    try { const zs = parseFloat(localStorage.getItem('jamsu.zoom')); if (zs >= 1 && zs <= 4) this.zoom = zs; } catch (e) { /* 기본 2.2배 */ }
+    this.zoomSaved = false; this.fixedAt = 0; this.bestSharp = 0; this.blurSince = 0; this.autoSwept = false; this.focusing = false;
+    try { const zs = parseFloat(localStorage.getItem('jamsu.zoom')); if (zs >= 1 && zs <= 4) { this.zoom = zs; this.zoomSaved = true; } } catch (e) { /* 기본 2.2배 */ }
     if (!(await this.detector())) { this.msg('이 브라우저는 바코드 자동 인식이 안 돼요. 안드로이드 크롬으로 열거나 아래 \'제목으로 찾기\'에 ISBN 번호나 제목을 쳐 주세요.', true); return; }
     if (this.el !== el) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.msg('카메라를 쓸 수 없는 환경이에요. 아래 \'제목으로 찾기\'를 써 주세요.', true); return; }
@@ -1520,6 +1531,13 @@ const Scanner = {
           const src = m === 0 ? el : (this.crop(el, m === 2) || el);
           this.take(await this.det.detect(src));
           const now = Date.now();
+          if (this.tick % 5 === 0 && !this.focusing) {
+            const sh = this.sharp();
+            this.bestSharp = Math.max(this.bestSharp || 0, sh);
+            if (sh < this.goodSharp()) { this.blurSince = this.blurSince || now; } else this.blurSince = 0;
+            // 3초 넘게 흐리고 바코드도 안 보이면 한 번 자동으로 초점 거리를 훑어 맞춤
+            if (this.blurSince && now - this.blurSince > 3000 && now - this.idleAt > 3000 && !this.autoSwept) { this.autoSwept = true; this.sweep(); }
+          }
           if (now - this.idleAt > 6000) {
             this.idleAt = now;
             this.msg('바코드가 안 보여요 · 폰을 책에서 20~30cm 떨어뜨려 보세요 (화면이 ' + this.zoom.toFixed(1) + '배 확대돼 있어요) · 흐리면 화면 톡 · 반사되면 책을 살짝 기울이기', true);
@@ -1568,24 +1586,88 @@ const Scanner = {
     }
     return false;
   },
-  // 화면 톡 → 카메라를 껐다 켜서 초점을 처음부터 다시 잡음 (대부분 폰에서 가장 확실). 두 손가락 확대 직후는 무시
-  async refocus() {
-    if (!this.track || !this.el || this.busyFocus || Date.now() - this.pinchAt < 600) return;
+  // 선명도: 네모 칸 가운데를 작게 잘라 밝기 차이(경계)가 얼마나 뚜렷한지 — 흐리면 작고 또렷하면 큼
+  sharp() {
+    const el = this.el;
+    if (!el || !el.videoWidth) return 0;
+    const vw = el.videoWidth, vh = el.videoHeight, cw = el.clientWidth || vw, ch = el.clientHeight || vh;
+    const sc = Math.max(cw / vw, ch / vh) * (this.dz || 1);
+    const w = Math.min(vw, 240 / sc), h = Math.min(vh, 120 / sc);
+    const c = this.sc || (this.sc = document.createElement('canvas'));
+    c.width = 160; c.height = 80;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(el, (vw - w) / 2, (vh - h) / 2, w, h, 0, 0, 160, 80);
+    const d = g.getImageData(0, 0, 160, 80).data;
+    let sum = 0;
+    for (let y = 1; y < 79; y += 2) {
+      for (let x = 1; x < 159; x += 1) {
+        const i = (y * 160 + x) * 4, l = d[i] + d[i + 1] + d[i + 2];
+        const r = d[i + 4] + d[i + 5] + d[i + 6], dn = d[i + 640] + d[i + 641] + d[i + 642];
+        sum += Math.abs(r - l) + Math.abs(dn - l);
+      }
+    }
+    return sum / (78 * 40);
+  },
+  wait(ms) { return new Promise((r) => setTimeout(r, ms)); },
+  // 초점 거리를 가까운 데서 먼 데까지 바꿔 보며 가장 선명한 거리를 찾아 고정 (폰 자동초점이 웹에서 잘 안 될 때)
+  async sweep() {
+    const t = this.track, fd = this.caps.focusDistance, fm = this.caps.focusMode || [];
+    if (!t || !fd || !(fd.max > fd.min) || !fm.includes('manual')) return false;
+    this.focusing = true; this.label();
+    this.msg('초점 맞추는 중… 폰을 움직이지 말아 주세요', true);
+    const lo = Math.max(fd.min, 0.08), hi = Math.min(fd.max, 1.2);
+    const ds = [];
+    for (let k = 0; k < 9; k++) ds.push(lo * Math.pow(hi / lo, k / 8));        // 8cm ~ 1.2m (가까운 쪽을 촘촘히)
+    let best = null;
+    for (const v of ds) {
+      if (this.track !== t) { this.focusing = false; return false; }
+      try { await t.applyConstraints({ advanced: [{ focusMode: 'manual', focusDistance: v }] }); } catch (e) { this.focusing = false; this.label(); return false; }
+      await this.wait(220);
+      const sh = (this.sharp() + this.sharp()) / 2;
+      if (!best || sh > best.sh) best = { v, sh };
+    }
+    try { await t.applyConstraints({ advanced: [{ focusMode: 'manual', focusDistance: best.v }] }); } catch (e) { /* 그대로 */ }
+    this.fixedAt = best.v; this.focusing = false; this.idleAt = Date.now(); this.label();
+    this.msg('초점을 ' + Math.round(best.v * 100) + 'cm에 맞췄어요 · 그 거리에서 찍어 주세요 (다시 맞추려면 화면 톡)', true);
+    return true;
+  },
+  // 화면 톡 → ① 누른 자리에 초점(지원하는 폰) ② 초점 거리 훑어 맞추기 ③ 둘 다 안 되면 카메라를 껐다 켜서 처음부터
+  async refocus(ev) {
+    if (!this.track || !this.el || this.busyFocus || this.focusing || Date.now() - this.pinchAt < 600) return;
     this.busyFocus = true;
-    this.msg('초점을 다시 맞추는 중…', true);
-    const el = this.el, dev = this.cams[this.camIdx] ? this.cams[this.camIdx].deviceId : (this.track.getSettings().deviceId || '');
+    const t = this.track, fm = this.caps.focusMode || [];
+    let done = false;
     try {
-      await this.start(el, dev);
-      const t = this.track, modes = this.caps.focusMode || [];
-      if (t && modes.includes('single-shot')) {
-        await t.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] }).catch(() => {});
-        setTimeout(() => { if (this.track === t && modes.includes('continuous')) t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}); }, 1500);
+      if (ev && this.area && (fm.includes('single-shot') || fm.includes('continuous'))) {
+        const rc = this.area.getBoundingClientRect();
+        const x = Math.max(0, Math.min(1, ((ev.clientX || 0) - rc.left) / rc.width)), y = Math.max(0, Math.min(1, ((ev.clientY || 0) - rc.top) / rc.height));
+        try {
+          await t.applyConstraints({ advanced: [{ pointsOfInterest: [{ x, y }], focusMode: fm.includes('single-shot') ? 'single-shot' : 'continuous' }] });
+          this.fixedAt = 0; this.msg('누른 곳에 초점을 맞추는 중…', true);
+          await this.wait(900);
+        } catch (e) { /* 지원 안 함 */ }
+      }
+      // 그래도 흐리면(또는 점 초점이 안 되면) 초점 거리를 훑어서 맞춤
+      if (this.sharp() < this.goodSharp()) done = await this.sweep();
+      else done = true;
+      if (!done && !this.fixedAt) {
+        this.msg('초점을 다시 맞추는 중…', true);
+        const dev = this.cams[this.camIdx] ? this.cams[this.camIdx].deviceId : (t.getSettings().deviceId || '');
+        await this.start(this.el, dev);
+        const t2 = this.track, m2 = this.caps.focusMode || [];
+        if (t2 && m2.includes('single-shot')) {
+          await t2.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] }).catch(() => {});
+          setTimeout(() => { if (this.track === t2 && m2.includes('continuous')) t2.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}); }, 1500);
+        }
+        setTimeout(() => this.msg('바코드를 네모 칸에 맞춰 주세요 · 폰은 책에서 20~30cm', true), 900);
       }
     } catch (e) { /* 그대로 */ }
     this.busyFocus = false;
     this.idleAt = Date.now();
-    setTimeout(() => this.msg('바코드를 네모 칸에 맞춰 주세요 · 폰은 책에서 20~30cm', true), 600);
+    this.label();
   },
+  // 이 화면에서 지금까지 본 가장 선명한 값의 60%를 '충분히 선명'으로 봄
+  goodSharp() { return Math.max(6, (this.bestSharp || 0) * 0.6); },
   stop() {
     clearTimeout(this.timer); clearTimeout(this.flashT);
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
@@ -2189,7 +2271,7 @@ async function boot() {
     copyLink: () => shareLink(cfg),
     xlsx: () => new Promise((ok, no) => setTimeout(() => { try { downloadBlob(exportWorkbook(logic), '우리집_독서기록_' + TODAY.replace(/-/g, '') + '.xlsx'); ok(); } catch (e) { no(e); } }, 30)),
     camera: (el, onCode, onMsg) => Scanner.attach(el, onCode, onMsg),
-    camTap: () => Scanner.refocus(),
+    camTap: (e) => Scanner.refocus(e),
     findIsbn: (isbn, st) => findIsbn(isbn, st, (i) => Sync.post({ a: 'isbn', isbn: i })),
     libPost: (reqs, log) => Sync.post({ a: 'lib', reqs, log: !!log }),
     isbnAsk: (i) => Sync.post({ a: 'isbn', isbn: i }),
