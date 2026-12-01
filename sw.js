@@ -1,8 +1,8 @@
 // 오프라인에서도 열리게: 앱 파일은 '새것 먼저, 안 되면 저장본', 잠수네 자료는 버전별로 한 번만 받음
-const V = 'jamsu-shell-fadecd83';
+const V = 'jamsu-shell-2961d63e';
 const DATA = 'jamsu-data';
 const OCR = 'jamsu-ocr-5.1.1';   // ISBN 글자 읽기 엔진: 한 번 받으면 앱이 바뀌어도 그대로 씀
-const SHELL = ['./', './index.html', './app.js?v=fadecd83', './preact.mjs', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+const SHELL = ['./', './index.html', './app.js?v=2961d63e', './preact.mjs', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V && k !== DATA && k !== OCR).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
